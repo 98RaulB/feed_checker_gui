@@ -22,7 +22,7 @@ sed "s/<ACCOUNT_ID>/$ACCOUNT_ID/g" favi-feed-audit-permissions.json > /tmp/perms
 aws iam create-role --role-name favi-feed-audit \
   --assume-role-policy-document file:///tmp/trust.json
 aws iam put-role-policy --role-name favi-feed-audit \
-  --policy-name favi-feed-audit --policy-document file:///tmp/perms.json
+  --policy-name FaviFeedAuditReadOnly --policy-document file:///tmp/perms.json
 
 gh secret set AUDIT_ROLE_ARN --body "arn:aws:iam::$ACCOUNT_ID:role/favi-feed-audit"
 ```
