@@ -12,9 +12,10 @@ Design contract (deliberate — do not "harden" this into a gate):
     They appear in the report but can never fail the run.
   * The run fails (=> GitHub notifies) ONLY on NEW feed-level blockers vs the
     previous run's state: a feed that suddenly stops parsing, empties out,
-    halves its item count, or breaks every price. A finding that exists run
-    after run is background; a CHANGE is the signal — this holds even if the
-    underlying check is stricter than FAVI.
+    halves its item count, breaks every price, moves its median price 3x up
+    or down, or changes currency. A finding that exists run after run is
+    background; a CHANGE is the signal — this holds even if the underlying
+    check is stricter than FAVI.
   * First run (no previous state) never fails: it just establishes baseline.
 
 Usage:
@@ -37,11 +38,14 @@ import argparse
 import gzip
 import json
 import os
+import re
 import sys
 import tempfile
+from array import array
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
+from statistics import median
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # repo root
 
@@ -88,6 +92,14 @@ FETCH_TIMEOUT = (15, 180)
 # Item-count crash detection: only meaningful for feeds with a real baseline.
 DROP_MIN_BASELINE = 20
 DROP_RATIO = 0.5
+# Whole-feed price shift (wrong currency, a zero added or lost on every item,
+# shipping cost published as the price): the median of the validly priced
+# items moving this many times up or down between two runs.
+PRICE_SHIFT_MIN_ITEMS = 20
+PRICE_SHIFT_RATIO = 3
+
+_CURRENCY_RE = re.compile(r"(?<![A-Za-z])([A-Z]{3})(?![A-Za-z])")
+NO_PRICES = {"pricedCount": 0, "priceMedian": None, "currency": None}
 
 WARN_KEYS = (
     "missing_id", "missing_link", "missing_price", "missing_image",
@@ -151,6 +163,8 @@ def audit_feed(path: str) -> dict:
     items = 0
     priced = 0
     invalid_fmt = 0
+    amounts = array("d")  # in memory only: the state keeps the median, never per-item prices
+    currencies: Counter = Counter()
     root = None
     spec = None
     item_locals: set[str] = set()
@@ -190,8 +204,13 @@ def audit_feed(path: str) -> dict:
                 if (not valid_fmt) or amt is None or amt <= 0:
                     warns["invalid_price_format"] += 1
                     invalid_fmt += 1
-                elif overprec:
-                    warns["overprecision_price"] += 1
+                else:
+                    if overprec:
+                        warns["overprecision_price"] += 1
+                    amounts.append(amt)
+                    code = _CURRENCY_RE.search(raw_price)
+                    if code:
+                        currencies[code.group(1)] += 1
 
             gtin = read_recommended_value(elem, "gtin")
             if not gtin:
@@ -211,7 +230,34 @@ def audit_feed(path: str) -> dict:
     if priced > 0 and invalid_fmt == priced:
         blockers.append("all-prices-invalid")
     return {"itemCount": items, "warnings": dict(warns), "blockers": blockers,
-            "spec": spec or "UNKNOWN"}
+            "spec": spec or "UNKNOWN",
+            "pricedCount": len(amounts),
+            "priceMedian": round(median(amounts), 2) if amounts else None,
+            "currency": currencies.most_common(1)[0][0] if currencies else None}
+
+
+def price_blockers(prev: dict, cur: dict) -> list[str]:
+    """Blockers for a whole-feed price change between two runs of one feed.
+
+    Only when both runs have a median over at least PRICE_SHIFT_MIN_ITEMS
+    validly priced items; a feed with no previous median is a silent baseline.
+    Medians compare in whole cents so a move of exactly PRICE_SHIFT_RATIO
+    counts regardless of float rounding.
+    """
+    prev_med, cur_med = prev.get("priceMedian"), cur.get("priceMedian")
+    if (not prev_med or not cur_med
+            or prev.get("pricedCount", 0) < PRICE_SHIFT_MIN_ITEMS
+            or cur.get("pricedCount", 0) < PRICE_SHIFT_MIN_ITEMS):
+        return []
+    blockers = []
+    prev_cents, cur_cents = round(prev_med * 100), round(cur_med * 100)
+    if (cur_cents >= prev_cents * PRICE_SHIFT_RATIO
+            or prev_cents >= cur_cents * PRICE_SHIFT_RATIO):
+        blockers.append(f"price-shift:{prev_med:.2f}->{cur_med:.2f}")
+    prev_cur, cur_cur = prev.get("currency"), cur.get("currency")
+    if prev_cur and cur_cur and prev_cur != cur_cur:
+        blockers.append(f"currency-change:{prev_cur}->{cur_cur}")
+    return blockers
 
 
 def main() -> int:
@@ -257,7 +303,8 @@ def main() -> int:
             path = fetch_to_tmp(feed["outputUrl"])
         except Exception as exc:  # noqa: BLE001
             state_feeds[fid] = {"shop": shop, "itemCount": 0, "warnings": {},
-                                "blockers": [f"fetch-error:{type(exc).__name__}"]}
+                                "blockers": [f"fetch-error:{type(exc).__name__}"],
+                                **NO_PRICES}
             # Exception text from requests embeds the URL (= the shop's host).
             print(f"[{i}/{len(active)}] {label}: FETCH ERROR {type(exc).__name__}")
             continue
@@ -265,15 +312,18 @@ def main() -> int:
             result = audit_feed(path)
         except Exception as exc:  # noqa: BLE001
             result = {"itemCount": 0, "warnings": {},
-                      "blockers": [f"xml-parse-error:{type(exc).__name__}"]}
+                      "blockers": [f"xml-parse-error:{type(exc).__name__}"],
+                      **NO_PRICES}
         finally:
             os.unlink(path)
 
-        prev_count = prev.get(fid, {}).get("itemCount", 0)
+        prev_row = prev.get(fid, {})
+        prev_count = prev_row.get("itemCount", 0)
         if (prev_count >= DROP_MIN_BASELINE
                 and result["itemCount"] < prev_count * DROP_RATIO):
             result["blockers"].append(
                 f"item-count-drop:{prev_count}->{result['itemCount']}")
+        result["blockers"].extend(price_blockers(prev_row, result))
         result["shop"] = shop
         state_feeds[fid] = result
         flag = " !! " + ",".join(result["blockers"]) if result["blockers"] else ""

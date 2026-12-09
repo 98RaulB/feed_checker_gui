@@ -6,8 +6,9 @@ name: Feed Quality Audit
 #   * Never blocks or mutates anything. Per-item issues are warn-only counts.
 #   * The run goes red ONLY when a feed gains a NEW feed-level blocker vs the
 #     previous run (stops parsing, empties, item count halves, every price
-#     breaks) — a change is the signal, so the checker being stricter than
-#     FAVI can't cause alert noise. First run is a silent baseline.
+#     breaks, median price moves 3x up or down, currency changes) — a change
+#     is the signal, so the checker being stricter than FAVI can't cause
+#     alert noise. First run is a silent baseline.
 #   * Feed CONTENT is fetched over the public CDN URLs. AWS is only used to
 #     read the feed list (read-only role, see audit/iam/; its ARN is the
 #     AUDIT_ROLE_ARN repository secret) and to publish the private report.
