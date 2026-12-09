@@ -74,15 +74,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # Latest successful run of THIS workflow that produced a state artifact.
-          run_id=$(curl -sf -H "Authorization: Bearer $GH_TOKEN" \
-            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/feed-quality-audit.yml/runs?status=completed&per_page=10" \
-            | python3 -c 'import json,sys; runs=[r for r in json.load(sys.stdin)["workflow_runs"]]; print(runs[0]["id"] if runs else "")')
-          if [ -z "$run_id" ]; then echo "no previous run — baseline"; exit 0; fi
+          # The newest unexpired state artifact from a main-branch run, not the
+          # newest run: a run that died before its upload must not cost the
+          # next night its baseline.
           art_url=$(curl -sf -H "Authorization: Bearer $GH_TOKEN" \
-            "https://api.github.com/repos/${{ github.repository }}/actions/runs/$run_id/artifacts" \
-            | python3 -c 'import json,sys; a=[x for x in json.load(sys.stdin)["artifacts"] if x["name"]=="audit-state"]; print(a[0]["archive_download_url"] if a else "")')
-          if [ -z "$art_url" ]; then echo "previous run has no state artifact — baseline"; exit 0; fi
+            "https://api.github.com/repos/${{ github.repository }}/actions/artifacts?name=audit-state&per_page=100" \
+            | python3 -c 'import json,sys; a=[x for x in json.load(sys.stdin)["artifacts"] if not x["expired"] and x["workflow_run"]["head_branch"]=="main"]; a.sort(key=lambda x: x["created_at"], reverse=True); print(a[0]["archive_download_url"] if a else "")')
+          if [ -z "$art_url" ]; then echo "no unexpired state artifact — baseline"; exit 0; fi
           curl -sfL -H "Authorization: Bearer $GH_TOKEN" -o prev-state.zip "$art_url"
           # The artifact holds one JSON file (public-state.json; older runs: state.json).
           python3 - <<'PY'
