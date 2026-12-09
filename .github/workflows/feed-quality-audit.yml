@@ -30,7 +30,7 @@ on:
   workflow_dispatch:
     inputs:
       limit:
-        description: "Audit only the first N feeds (smoke run); empty = all"
+        description: "Audit only the first N feeds (smoke run, publishes nothing); empty = all"
         required: false
         default: ""
 
@@ -93,14 +93,20 @@ jobs:
           echo "previous state restored"
 
       - name: Run audit
+        env:
+          LIMIT: ${{ inputs.limit }}
         run: |
-          LIMIT_ARG=""
-          if [ -n "${{ github.event.inputs.limit }}" ]; then LIMIT_ARG="--limit ${{ github.event.inputs.limit }}"; fi
-          python audit/audit_feeds.py --state state.json --public-state public-state.json --report report.md \
-            ${LIMIT_ARG} $( [ -f prev-state.json ] && echo "--prev prev-state.json" )
+          set -euo pipefail
+          args=(--state state.json --public-state public-state.json --report report.md)
+          if [ -n "$LIMIT" ]; then args+=(--limit "$LIMIT"); fi
+          if [ -f prev-state.json ]; then args+=(--prev prev-state.json); fi
+          python audit/audit_feeds.py "${args[@]}"
 
+      # A run with a limit audited a subset: publishing it would hand the next
+      # night a partial baseline (every feed outside the subset would look new)
+      # and the weekly digest a partial report.
       - name: Upload redacted state (next run's baseline; public artifact, no shop names)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.limit }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: audit-state
@@ -110,7 +116,7 @@ jobs:
       - name: Publish full state and report to S3 (private; weekly digest reads them)
         # _meta/* is NOT publicly readable (bucket policy covers feeds/* only);
         # the digest workflow reads this with its own read-only role.
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.limit }}
         run: |
           aws s3 cp state.json "$AUDIT_S3_PREFIX/latest-state.json" --content-type application/json --cache-control no-cache
           aws s3 cp report.md "$AUDIT_S3_PREFIX/latest-report.md" --content-type text/markdown --cache-control no-cache
