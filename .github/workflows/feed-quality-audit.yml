@@ -107,6 +107,7 @@ jobs:
       - name: Run audit
         env:
           LIMIT: ${{ inputs.limit }}
+          PYTHONUNBUFFERED: "1" # a run killed at the timeout still logs the feed it was on
         run: |
           set -euo pipefail
           args=(--state state.json --public-state public-state.json --report report.md)
