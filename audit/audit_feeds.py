@@ -11,11 +11,17 @@ Design contract (deliberate — do not "harden" this into a gate):
   * Per-item issues are WARN-ONLY counts (missing GTIN, price format, ...).
     They appear in the report but can never fail the run.
   * The run fails (=> GitHub notifies) ONLY on NEW feed-level blockers vs the
-    previous run's state: a feed that suddenly stops parsing, empties out,
-    halves its item count, breaks every price, moves its median price 3x up
-    or down, or changes currency. A finding that exists run after run is
-    background; a CHANGE is the signal — this holds even if the underlying
-    check is stricter than FAVI.
+    previous run's state, the changes to act on: a published feed that can no
+    longer be downloaded, stops parsing, is not a feed or empties out, breaks
+    every price, changes currency, or moves its median price 3x up or down
+    while its item count holds steady (within 20% of the night before). A
+    finding that exists run after run is background; a CHANGE is the signal —
+    this holds even if the underlying check is stricter than FAVI.
+  * NOTICES never fail the run: the item count halving, and a 3x median move
+    on a night the item count moved by more than 20% (the shift came from the
+    change in items). They get a section of their own in the job summary and
+    the report, and the state keeps those of the last 7 nights (top-level
+    "notices": feedId, kind, from, to, date) for the weekly digest.
   * First run (no previous state) never fails: it just establishes baseline.
 
 Usage:
@@ -43,7 +49,7 @@ import sys
 import tempfile
 from array import array
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
 
@@ -97,6 +103,12 @@ DROP_RATIO = 0.5
 # items moving this many times up or down between two runs.
 PRICE_SHIFT_MIN_ITEMS = 20
 PRICE_SHIFT_RATIO = 3
+# A price shift is a blocker only while the item count holds steady: on a
+# night the count moved by more than this percentage of the night before, the
+# shift came from the change in items and is a notice.
+STEADY_COUNT_PCT = 20
+# The state keeps the notices of this many nights, tonight's included.
+NOTICE_NIGHTS = 7
 
 _CURRENCY_RE = re.compile(r"(?<![A-Za-z])([A-Z]{3})(?![A-Za-z])")
 NO_PRICES = {"pricedCount": 0, "priceMedian": None, "currency": None}
@@ -236,8 +248,9 @@ def audit_feed(path: str) -> dict:
             "currency": currencies.most_common(1)[0][0] if currencies else None}
 
 
-def price_blockers(prev: dict, cur: dict) -> list[str]:
-    """Blockers for a whole-feed price change between two runs of one feed.
+def price_changes(prev: dict, cur: dict) -> list[str]:
+    """Whole-feed price changes between two runs of one feed: a price shift
+    and a currency change (night_changes decides which are blockers).
 
     Only when both runs have a median over at least PRICE_SHIFT_MIN_ITEMS
     validly priced items; a feed with no previous median is a silent baseline.
@@ -249,15 +262,69 @@ def price_blockers(prev: dict, cur: dict) -> list[str]:
             or prev.get("pricedCount", 0) < PRICE_SHIFT_MIN_ITEMS
             or cur.get("pricedCount", 0) < PRICE_SHIFT_MIN_ITEMS):
         return []
-    blockers = []
+    changes = []
     prev_cents, cur_cents = round(prev_med * 100), round(cur_med * 100)
     if (cur_cents >= prev_cents * PRICE_SHIFT_RATIO
             or prev_cents >= cur_cents * PRICE_SHIFT_RATIO):
-        blockers.append(f"price-shift:{prev_med:.2f}->{cur_med:.2f}")
+        changes.append(f"price-shift:{prev_med:.2f}->{cur_med:.2f}")
     prev_cur, cur_cur = prev.get("currency"), cur.get("currency")
     if prev_cur and cur_cur and prev_cur != cur_cur:
-        blockers.append(f"currency-change:{prev_cur}->{cur_cur}")
-    return blockers
+        changes.append(f"currency-change:{prev_cur}->{cur_cur}")
+    return changes
+
+
+def count_moved(prev_count: int, cur_count: int) -> bool:
+    """The item count moved by more than STEADY_COUNT_PCT % of the night before
+    (whole numbers, so exactly that percentage still counts as steady)."""
+    return abs(cur_count - prev_count) * 100 > prev_count * STEADY_COUNT_PCT
+
+
+def night_changes(prev: dict, cur: dict) -> tuple[list[str], list[dict]]:
+    """What changed for one feed since the night before: (blockers, notices).
+
+    An item-count drop is a notice; a drop to zero items is left to the
+    blocker that comes with it (an empty, unparseable or non-feed file). A
+    price shift is a blocker while the item count holds steady and a notice on
+    a night the count moved by more than STEADY_COUNT_PCT %: then it came from
+    the change in items. A currency change is always a blocker. Blockers are
+    "kind:detail" strings like audit_feed's; notices are {kind, from, to}.
+    """
+    blockers: list[str] = []
+    notices: list[dict] = []
+    prev_count, cur_count = prev.get("itemCount", 0), cur["itemCount"]
+    if prev_count >= DROP_MIN_BASELINE and 0 < cur_count < prev_count * DROP_RATIO:
+        notices.append({"kind": "item-count-drop", "from": prev_count, "to": cur_count})
+    for change in price_changes(prev, cur):
+        if change.startswith("price-shift:") and count_moved(prev_count, cur_count):
+            notices.append({"kind": "price-shift",
+                            "from": prev["priceMedian"], "to": cur["priceMedian"]})
+        else:
+            blockers.append(change)
+    return blockers, notices
+
+
+def notice_text(notice: dict, prev_count: int, cur_count: int) -> str:
+    """One notice as the log, the job summary and the report show it."""
+    if notice["kind"] == "price-shift":
+        return (f"price-shift:{notice['from']:.2f}->{notice['to']:.2f}"
+                f" (item count {prev_count}->{cur_count})")
+    return f"{notice['kind']}:{notice['from']}->{notice['to']}"
+
+
+def recent_notices(previous, tonight: list[dict], today: date) -> list[dict]:
+    """The notices of the last NOTICE_NIGHTS nights, tonight's included: the
+    previous state's that are recent enough (an entry without a valid date is
+    dropped), then tonight's."""
+    first = today - timedelta(days=NOTICE_NIGHTS - 1)
+    kept = []
+    for notice in previous if isinstance(previous, list) else []:
+        try:
+            night = date.fromisoformat(notice["date"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if first <= night <= today:
+            kept.append(notice)
+    return kept + tonight
 
 
 def main() -> int:
@@ -271,10 +338,13 @@ def main() -> int:
     ap.add_argument("--feed-id", help="audit a single feed (onboarding verification); includes paused")
     args = ap.parse_args()
 
-    prev = {}
+    today = datetime.now(timezone.utc).date()
+    prev, prev_notices = {}, []
     if args.prev and os.path.exists(args.prev):
         with open(args.prev) as fh:
-            prev = json.load(fh).get("feeds", {})
+            prev_state = json.load(fh)
+        prev = prev_state.get("feeds", {})
+        prev_notices = prev_state.get("notices", [])
         print(f"previous state: {len(prev)} feed(s)")
     else:
         print("no previous state — baseline run, delta alerting disabled")
@@ -287,7 +357,7 @@ def main() -> int:
         if not active:
             print(f"feed {args.feed_id} not found (or has no outputUrl yet)")
             return 1
-        prev = {}
+        prev, prev_notices = {}, []
     else:
         active = [f for f in feeds if not f["isPaused"]]
         skipped_paused = len(feeds) - len(active)
@@ -296,6 +366,8 @@ def main() -> int:
     print(f"auditing {len(active)} feed(s) ({skipped_paused} paused skipped)")
 
     state_feeds: dict[str, dict] = {}
+    tonight: list[dict] = []  # the state's notice entries for this run
+    notice_rows: list[tuple[str, str, str]] = []  # (shop, feedId, text)
     for i, feed in enumerate(active, 1):
         fid, shop = feed["feedId"], feed["shopName"] or feed["feedId"][:8]
         label = fid[:8]  # log lines are public: feedId prefix, never the shop
@@ -318,20 +390,22 @@ def main() -> int:
             os.unlink(path)
 
         prev_row = prev.get(fid, {})
-        prev_count = prev_row.get("itemCount", 0)
-        if (prev_count >= DROP_MIN_BASELINE
-                and result["itemCount"] < prev_count * DROP_RATIO):
-            result["blockers"].append(
-                f"item-count-drop:{prev_count}->{result['itemCount']}")
-        result["blockers"].extend(price_blockers(prev_row, result))
+        blockers, notices = night_changes(prev_row, result)
+        result["blockers"].extend(blockers)
+        texts = [notice_text(n, prev_row.get("itemCount", 0), result["itemCount"])
+                 for n in notices]
+        for notice, text in zip(notices, texts):
+            tonight.append({"feedId": fid, **notice, "date": today.isoformat()})
+            notice_rows.append((shop, fid, text))
         result["shop"] = shop
         state_feeds[fid] = result
         flag = " !! " + ",".join(result["blockers"]) if result["blockers"] else ""
-        print(f"[{i}/{len(active)}] {label}: {result['itemCount']} items{flag}")
+        note = " (notice: " + ", ".join(texts) + ")" if texts else ""
+        print(f"[{i}/{len(active)}] {label}: {result['itemCount']} items{flag}{note}")
 
     # Delta: a blocker KIND is new for a feed if that kind wasn't present in
     # the previous state (kind = text before ':' so changing detail doesn't
-    # re-alert; item-count-drop compares fresh each run by construction).
+    # re-alert). Notices never fail the run.
     def kinds(blockers):
         return {b.split(":", 1)[0] for b in blockers}
 
@@ -348,14 +422,17 @@ def main() -> int:
     for v in state_feeds.values():
         totals.update(v["warnings"])
 
+    # The notices carry no shop name, so the public state keeps them too: it
+    # is the next run's baseline, which carries the 7 nights forward.
+    history = recent_notices(prev_notices, tonight, today)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with open(args.state, "w") as fh:
-        json.dump({"generatedAt": now, "feeds": state_feeds}, fh, indent=1)
+        json.dump({"generatedAt": now, "feeds": state_feeds, "notices": history}, fh, indent=1)
     if args.public_state:
         redacted = {fid: {k: v for k, v in row.items() if k != "shop"}
                     for fid, row in state_feeds.items()}
         with open(args.public_state, "w") as fh:
-            json.dump({"generatedAt": now, "feeds": redacted}, fh, indent=1)
+            json.dump({"generatedAt": now, "feeds": redacted, "notices": history}, fh, indent=1)
 
     worst = sorted(state_feeds.values(),
                    key=lambda v: sum(v["warnings"].values()), reverse=True)[:15]
@@ -365,6 +442,8 @@ def main() -> int:
         "",
         f"## New blockers since last run: {len(new_blockers) or 'none'}",
         *[f"- :rotating_light: {shop} ({fid[:8]}): {b}" for shop, fid, b in new_blockers], "",
+        f"## Notices tonight (the run stays green): {len(notice_rows) or 'none'}",
+        *[f"- {shop} ({fid[:8]}): {text}" for shop, fid, text in notice_rows], "",
         f"## All current blockers: {len(ongoing) or 'none'}",
         *[f"- {shop}: {b}" for shop, b in ongoing], "",
         "## Fleet warning totals (advisory — warn-only by design)",
@@ -391,6 +470,8 @@ def main() -> int:
             "",
             f"## New blockers since last run: {len(new_blockers) or 'none'}",
             *[f"- :rotating_light: feed {fid[:8]}: {b}" for _, fid, b in new_blockers], "",
+            f"## Notices tonight (the run stays green): {len(notice_rows) or 'none'}",
+            *[f"- feed {fid[:8]}: {text}" for _, fid, text in notice_rows], "",
             f"## All current blockers: {len(ongoing) or 'none'}", "",
             "## Fleet warning totals (advisory — warn-only by design)",
             *[f"- {k}: {totals[k]}" for k in WARN_KEYS if totals.get(k)], "",
@@ -401,6 +482,8 @@ def main() -> int:
             fh.write("\n".join(public_lines) + "\n")
 
     print(f"\nreport -> {args.report}; state -> {args.state}")
+    if notice_rows:
+        print(f"notices: {len(notice_rows)} — they keep the run green")
     if new_blockers:
         print(f"NEW blockers: {len(new_blockers)} — failing run to notify")
         return 1

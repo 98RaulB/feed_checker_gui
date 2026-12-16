@@ -172,8 +172,11 @@ reopen and make clearing a value back to empty impossible. Two consequences:
 ## Nightly feed-quality audit
 
 `.github/workflows/feed-quality-audit.yml` runs `audit/audit_feeds.py` over every
-live published feed (advisory: it only fails on *new* feed-level blockers). It
-reads the feed list through a read-only OIDC role (`audit/iam/`, ARN in the
+live published feed (advisory: it only fails on *new* feed-level blockers).
+Item-count drops, and price shifts on a night the item count moved by more than
+20%, are notices: they keep the run green, have a section of their own in the
+summary and the report, and the state keeps those of the last 7 nights
+(top-level `notices`) for the weekly digest. It reads the feed list through a read-only OIDC role (`audit/iam/`, ARN in the
 `AUDIT_ROLE_ARN` repo secret). Because this repository is public, everything
 GitHub exposes — job log, step summary, the `audit-state` artifact — identifies
 feeds by id prefix only; the report and full state with shop names go to the

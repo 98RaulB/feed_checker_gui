@@ -14,43 +14,43 @@ def row(median, count=50, currency="EUR"):
     return {"priceMedian": median, "pricedCount": count, "currency": currency}
 
 
-class PriceBlockersTests(unittest.TestCase):
+class PriceChangesTests(unittest.TestCase):
     def test_shift_up(self):
-        self.assertEqual(af.price_blockers(row(10.0), row(30.0)),
+        self.assertEqual(af.price_changes(row(10.0), row(30.0)),
                          ["price-shift:10.00->30.00"])
 
     def test_shift_down(self):
-        self.assertEqual(af.price_blockers(row(120.0), row(4.99)),
+        self.assertEqual(af.price_changes(row(120.0), row(4.99)),
                          ["price-shift:120.00->4.99"])
 
     def test_exactly_the_ratio_down_counts(self):
-        self.assertEqual(af.price_blockers(row(45.9), row(15.3)),
+        self.assertEqual(af.price_changes(row(45.9), row(15.3)),
                          ["price-shift:45.90->15.30"])
 
     def test_just_under_the_threshold(self):
-        self.assertEqual(af.price_blockers(row(10.0), row(29.99)), [])
-        self.assertEqual(af.price_blockers(row(10.0), row(3.34)), [])
+        self.assertEqual(af.price_changes(row(10.0), row(29.99)), [])
+        self.assertEqual(af.price_changes(row(10.0), row(3.34)), [])
 
     def test_too_few_priced_items(self):
         few = af.PRICE_SHIFT_MIN_ITEMS - 1
-        self.assertEqual(af.price_blockers(row(10.0, count=few), row(100.0)), [])
-        self.assertEqual(af.price_blockers(row(10.0), row(100.0, count=few)), [])
+        self.assertEqual(af.price_changes(row(10.0, count=few), row(100.0)), [])
+        self.assertEqual(af.price_changes(row(10.0), row(100.0, count=few)), [])
 
     def test_no_baseline(self):
-        self.assertEqual(af.price_blockers({}, row(100.0)), [])
-        self.assertEqual(af.price_blockers(af.NO_PRICES, row(100.0)), [])
+        self.assertEqual(af.price_changes({}, row(100.0)), [])
+        self.assertEqual(af.price_changes(af.NO_PRICES, row(100.0)), [])
 
     def test_currency_change(self):
-        self.assertEqual(af.price_blockers(row(10.0), row(11.0, currency="PLN")),
+        self.assertEqual(af.price_changes(row(10.0), row(11.0, currency="PLN")),
                          ["currency-change:EUR->PLN"])
 
     def test_currency_change_with_shift_reports_both(self):
-        self.assertEqual(af.price_blockers(row(10.0), row(43.0, currency="PLN")),
+        self.assertEqual(af.price_changes(row(10.0), row(43.0, currency="PLN")),
                          ["price-shift:10.00->43.00", "currency-change:EUR->PLN"])
 
     def test_currency_missing_on_one_side(self):
-        self.assertEqual(af.price_blockers(row(10.0), row(11.0, currency=None)), [])
-        self.assertEqual(af.price_blockers(row(10.0, currency=None), row(11.0)), [])
+        self.assertEqual(af.price_changes(row(10.0), row(11.0, currency=None)), [])
+        self.assertEqual(af.price_changes(row(10.0, currency=None), row(11.0)), [])
 
 
 class AuditFeedPriceFieldsTests(unittest.TestCase):
