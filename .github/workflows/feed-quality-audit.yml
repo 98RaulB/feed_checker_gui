@@ -15,16 +15,21 @@ name: Feed Quality Audit
 #     move on a night the item count moved by more than 20%. They have their
 #     own section in the summary and the report, and the state keeps the last
 #     7 nights of them (top-level "notices") for the weekly digest.
+#   * Damaged text is a notice as well, from 1% of a feed's items or 50 of
+#     them: replacement characters (U+FFFD) in titles or descriptions, and
+#     entities left in titles or category paths once the XML is decoded
+#     ("&gt;", "&quot;"). It describes the file as it is, so a feed gets it
+#     every night the damage is that wide, and the state keeps tonight's only.
 #   * Feed CONTENT is fetched over the public CDN URLs. AWS is only used to
 #     read the feed list (read-only role, see audit/iam/; its ARN is the
 #     AUDIT_ROLE_ARN repository secret) and to publish the private report.
 #
 # Privacy: this repository is PUBLIC, and so are its job logs, step summaries
-# and artifacts. Nothing that GitHub exposes names a partner shop: the log and
-# summary identify feeds by id prefix, and the only artifact is a redacted
-# state file (delta baseline for the next run). The full report and state,
-# which carry shop names, go to the private _meta/audit/ S3 prefix that the
-# pipeline's weekly digest reads.
+# and artifacts. Nothing that GitHub exposes names a partner shop or quotes a
+# feed: the log and summary identify feeds by id prefix, and the only artifact
+# is a redacted state file (delta baseline for the next run). The full report
+# and state, which carry shop names and the damaged-text examples, go to the
+# private _meta/audit/ S3 prefix that the pipeline's weekly digest reads.
 #
 # Cost: ~$0 — GitHub runner minutes + a DynamoDB scan + CDN egress well
 # inside the CloudFront always-free tier.

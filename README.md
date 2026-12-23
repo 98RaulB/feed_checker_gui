@@ -69,7 +69,7 @@ specific, and no secret is ever committed.
 | Workflow | Schedule | Purpose |
 |---|---|---|
 | `ci.yml` | push / PR | Correctness lint (`ruff`, pyflakes rules) and the full test suite on Python 3.12. |
-| `feed-quality-audit.yml` | nightly 04:47 UTC | Advisory audit of every live published feed; fails only on a *new* feed-level blocker. Item-count drops, and price shifts on a night the item count moved, are notices and keep it green. |
+| `feed-quality-audit.yml` | nightly 04:47 UTC | Advisory audit of every live published feed; fails only on a *new* feed-level blocker. Item-count drops, and price shifts on a night the item count moved, are notices and keep it green. So is damaged text in 1% of a feed's items or 50 of them: replacement characters, and entities escaped twice. |
 | `keepalive.yml` | every 5 h | Visits the shop app in a headless browser so Community Cloud never shows partners its sleep screen; a failed run doubles as an uptime alert. |
 
 ## Layout

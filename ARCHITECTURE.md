@@ -176,11 +176,21 @@ live published feed (advisory: it only fails on *new* feed-level blockers).
 Item-count drops, and price shifts on a night the item count moved by more than
 20%, are notices: they keep the run green, have a section of their own in the
 summary and the report, and the state keeps those of the last 7 nights
-(top-level `notices`) for the weekly digest. It reads the feed list through a read-only OIDC role (`audit/iam/`, ARN in the
+(top-level `notices`) for the weekly digest. Damaged text is a notice too, from
+1% of a feed's items or 50 of them: `replacement-characters` (U+FFFD in titles
+or descriptions, a source read in the wrong encoding) and
+`double-escaped-entities` (`&gt;`, `&quot;`, `&#39;` left in titles or category
+paths once the XML is decoded; descriptions are not read, FAVI renders them as
+HTML). These two describe the file as it is, not a change: a feed gets its
+notice every night the damage is that wide, without a previous state, and the
+state keeps tonight's only, so the digest lists a finding once and until it is
+fixed. Their entries add `items`, `fields` (damaged items per field) and
+`examples` to `from` and `to` (damaged items the night before and tonight). It reads the feed list through a read-only OIDC role (`audit/iam/`, ARN in the
 `AUDIT_ROLE_ARN` repo secret). Because this repository is public, everything
 GitHub exposes — job log, step summary, the `audit-state` artifact — identifies
-feeds by id prefix only; the report and full state with shop names go to the
-private `_meta/audit/` S3 prefix that the pipeline's weekly digest reads.
+feeds by id prefix only and quotes no feed; the report and full state with shop
+names and the notices' examples go to the private `_meta/audit/` S3 prefix that
+the pipeline's weekly digest reads.
 
 ## Keeping the shop app awake
 
